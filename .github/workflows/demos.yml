@@ -10,8 +10,12 @@ name: Demos
 #
 # Tiers:
 #   fast — `bun run test` (unit + headless e2e) on ubuntu. Cheap; the one to require.
-#   full — fast, plus `bun run test:visual` on macos-latest (pixel baselines are shot there:
+#   full — fast, plus `bun run test:visual` on macos-latest, one job for every demo in turn (pixel baselines are shot there:
 #          WebGPU on Linux runners loses its device) and `bun run test:editor` on ubuntu.
+#
+# Every job and step has a timeout of its own, so a hang fails in minutes with the log of the step
+# it hung in; a job cancelled at its timeout keeps no log. The visual step logs each Playwright
+# call (DEBUG=pw:api) and, at its deadline, lists the processes still running before it stops them.
 #
 # Stable check names for rulesets: "<caller job id> / fast" and "<caller job id> / full". The
 # per-demo matrix jobs report into those two.
@@ -76,6 +80,7 @@ env:
 jobs:
   discover:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     outputs:
       ref: ${{ steps.ref.outputs.ref }}
       demos: ${{ steps.find.outputs.demos }}
@@ -133,11 +138,36 @@ jobs:
             echo "A tracked file holds a hardcoded local path. Pin a version, a preview URL or a packed .tgz instead." >&2
             exit 1
           fi
+      - name: Wait for the previews on pkg.pr.new
+        # A `/demos full` comment can come before pkg.pr.new has the PR's preview, and the install
+        # then fails with a 404. The matrix jobs start once every preview answers.
+        if: startsWith(inputs.game, 'https://pkg.pr.new/') || startsWith(inputs.editor, 'https://pkg.pr.new/')
+        timeout-minutes: 11
+        env:
+          GAME: ${{ inputs.game }}
+          EDITOR_PKG: ${{ inputs.editor }}
+        run: |
+          set -euo pipefail
+          for url in "$GAME" "$EDITOR_PKG"; do
+            case "$url" in https://pkg.pr.new/*) ;; *) continue ;; esac
+            for try in $(seq 1 40); do
+              code="$(curl -sL -o /dev/null -w '%{http_code}' --max-time 60 "$url" || true)"
+              if [ "$code" = 200 ]; then
+                echo "Ready: $url"
+                continue 2
+              fi
+              echo "Not yet ($code, try $try of 40): $url"
+              sleep 15
+            done
+            echo "::error::No preview at $url after 10 minutes. Did the PR's preview job publish it?"
+            exit 1
+          done
 
   fast-run:
     needs: discover
     name: fast (${{ matrix.demo }})
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -162,6 +192,8 @@ jobs:
         if: env.GAME != '' || env.EDITOR_PKG != ''
         # The pins of package.json take the given versions or preview URLs; `bun add <url>` over an
         # installed version fails with a DependencyLoop, so the pin is written and installed.
+        # `discover` waited for the previews; a registry hiccup still gets two more tries.
+        timeout-minutes: 6
         run: |
           set -euo pipefail
           node -e '
@@ -174,58 +206,132 @@ jobs:
             pin("devDependencies", "@moku-labs/editor", process.env.EDITOR_PKG);
             fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
           '
-          bun install
+          for try in 1 2 3; do
+            bun install && exit 0
+            echo "bun install failed (try $try of 3)."
+            [ "$try" -lt 3 ] && sleep 20
+          done
+          exit 1
       - run: bun run test
 
   visual-run:
     needs: discover
     if: inputs.tier == 'full'
-    name: visual (${{ matrix.demo }})
+    # One macOS job plays every demo in turn. GitHub's macOS arm64 pool is short at times: a job
+    # it does not acquire is cancelled after 15 minutes with no step and no log ("not acquired by
+    # Runner of type hosted even after multiple attempts"). That was the "hang" of visual
+    # (ticktoe) on 2026-12-02. One job per demo asked for one runner per demo; this asks for one.
+    name: visual
     runs-on: macos-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        demo: ${{ fromJSON(needs.discover.outputs.demos) }}
+    # A demo takes 1-2 minutes. Each phase of a demo has a deadline well before this.
+    timeout-minutes: 45
     env:
       GAME: ${{ inputs.game }}
-    defaults:
-      run:
-        working-directory: ${{ matrix.demo }}
+      DEMOS: ${{ needs.discover.outputs.demos }}
     steps:
       - uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3 # v6.0.0
+        timeout-minutes: 3
         with:
           repository: moku-labs/demos
           ref: ${{ needs.discover.outputs.ref }}
           persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        timeout-minutes: 3
         with:
           bun-version: ${{ inputs.bun_version }}
-      - run: bun install --frozen-lockfile
-      - run: bunx playwright-core install chromium
-      - name: The engine and the editor under test
-        if: env.GAME != '' || env.EDITOR_PKG != ''
-        # The pins of package.json take the given versions or preview URLs; `bun add <url>` over an
-        # installed version fails with a DependencyLoop, so the pin is written and installed.
+      - name: Visual tests of every demo
+        # Per demo, in a log group of its own: the install, Playwright's Chromium, the engine under
+        # test, then `bun run test:visual`. Each phase runs under a deadline; past it, the
+        # processes still running are listed and stopped, and the phase fails with its log. The
+        # installs get three tries. DEBUG=pw:api logs each Playwright call as it starts and ends,
+        # so a hang shows the call it stopped in (the runner prints its results only at the end);
+        # pw:browser adds Chrome's launch and its stderr. A failed demo does not stop the others.
+        timeout-minutes: 40
         run: |
           set -euo pipefail
-          node -e '
-            const fs = require("node:fs");
-            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
-            const pin = (section, name, spec) => {
-              if (spec && pkg[section]?.[name] !== undefined) pkg[section][name] = spec;
-            };
-            pin("dependencies", "@moku-labs/game", process.env.GAME);
-            pin("devDependencies", "@moku-labs/editor", process.env.EDITOR_PKG);
-            fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
-          '
-          bun install
-      - run: bun run test:visual
+          sw_vers || true
+
+          # deadline <seconds> <label> <command...>: the command in a process group of its own.
+          deadline() {
+            local secs="$1" label="$2" pid watch code=0
+            shift 2
+            set -m
+            "$@" &
+            pid=$!
+            (
+              sleep "$secs"
+              echo "::error::$label: no end after $secs s. Still running:"
+              ps -axo pid,ppid,pgid,etime,%cpu,rss,command | awk 'NR == 1 || (tolower($0) ~ /bun( |$)|node|chrom/ && !/awk/)' || true
+              kill -TERM -- "-$pid" 2>/dev/null || true
+              sleep 10
+              kill -KILL -- "-$pid" 2>/dev/null || true
+            ) &
+            watch=$!
+            disown "$watch"
+            set +m
+            wait "$pid" || code=$?
+            kill -- "-$watch" 2>/dev/null || true
+            return "$code"
+          }
+
+          # tries <count> <seconds> <label> <command...>: deadline, again on a failure.
+          tries() {
+            local count="$1" secs="$2" label="$3" try=1
+            shift 3
+            until deadline "$secs" "$label (try $try of $count)" "$@"; do
+              [ "$try" -ge "$count" ] && return 1
+              try=$((try + 1))
+              echo "$label failed; again in 15 s."
+              sleep 15
+            done
+          }
+
+          # The pins of package.json take the given version or preview URL; `bun add <url>` over
+          # an installed version fails with a DependencyLoop, so the pin is written and installed.
+          pin() {
+            node -e '
+              const fs = require("node:fs");
+              const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+              const pin = (section, name, spec) => {
+                if (spec && pkg[section]?.[name] !== undefined) pkg[section][name] = spec;
+              };
+              pin("dependencies", "@moku-labs/game", process.env.GAME);
+              fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
+            '
+          }
+
+          demo_run() {
+            cd "$GITHUB_WORKSPACE/$1"
+            tries 3 240 "$1: bun install" bun install --frozen-lockfile || return 1
+            tries 3 180 "$1: Chromium install" bunx playwright-core install chromium || return 1
+            if [ -n "$GAME" ]; then
+              pin
+              tries 3 240 "$1: the engine under test" bun install || return 1
+            fi
+            deadline 330 "$1: bun run test:visual" env DEBUG=pw:api,pw:browser bun run test:visual
+          }
+
+          failed=""
+          for demo in $(jq -r '.[]' <<< "$DEMOS"); do
+            echo "::group::visual ($demo)"
+            code=0
+            demo_run "$demo" || code=$?
+            echo "::endgroup::"
+            if [ "$code" = 0 ]; then
+              echo "visual ($demo): passed"
+            else
+              echo "::error::visual ($demo) failed ($code)."
+              failed="$failed $demo"
+            fi
+          done
+          [ -z "$failed" ] || { echo "Failed:$failed"; exit 1; }
 
   editor-run:
     needs: discover
     if: inputs.tier == 'full'
     name: editor (${{ matrix.demo }})
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -260,6 +366,8 @@ jobs:
         if: env.GAME != '' || env.EDITOR_PKG != ''
         # The pins of package.json take the given versions or preview URLs; `bun add <url>` over an
         # installed version fails with a DependencyLoop, so the pin is written and installed.
+        # `discover` waited for the previews; a registry hiccup still gets two more tries.
+        timeout-minutes: 6
         run: |
           set -euo pipefail
           node -e '
@@ -272,7 +380,12 @@ jobs:
             pin("devDependencies", "@moku-labs/editor", process.env.EDITOR_PKG);
             fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
           '
-          bun install
+          for try in 1 2 3; do
+            bun install && exit 0
+            echo "bun install failed (try $try of 3)."
+            [ "$try" -lt 3 ] && sleep 20
+          done
+          exit 1
       - run: bun run test:editor
 
   # The two stable checks a ruleset can require.
