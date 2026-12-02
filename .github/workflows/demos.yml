@@ -246,7 +246,16 @@ jobs:
         with:
           bun-version: ${{ inputs.bun_version }}
       - run: bun install --frozen-lockfile
-      - run: bunx playwright-core install --with-deps chromium
+      - name: Install Playwright's Chromium and its packages
+        # An apt mirror can miss packages for a moment ("Unable to locate package"): three tries.
+        timeout-minutes: 12
+        run: |
+          for try in 1 2 3; do
+            timeout -k 10 200 bunx playwright-core install --with-deps chromium && exit 0
+            echo "The install failed (try $try of 3)."
+            if [ "$try" -lt 3 ]; then sleep 20; fi
+          done
+          exit 1
       - name: The engine and the editor under test
         if: env.GAME != '' || env.EDITOR_PKG != ''
         # The pins of package.json take the given versions or preview URLs; `bun add <url>` over an
