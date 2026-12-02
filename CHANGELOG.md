@@ -21,6 +21,14 @@ immutable `v1.x.y` tag.
 
 ### Fixed
 
+- `demos.yml`: a hang fails in minutes and shows where. Every job and step has a timeout; the
+  visual step logs each Playwright call (`DEBUG=pw:api,pw:browser`) and, at a 330 s deadline,
+  lists the processes still running before it stops them. Before, `visual (ticktoe)` hung to the
+  job's end and was cancelled with no log.
+- `demos.yml`: `discover` waits up to 10 minutes for the `game` and `editor` previews on
+  pkg.pr.new, so a `/demos full` comment made before the preview is published no longer fails
+  the install with a 404. The install of the engine under test, and of Playwright's Chromium,
+  get three tries.
 - `moku-release release` watched the run of the release before when GitHub had not listed the
   new run yet. It now remembers the newest run before the dispatch and waits for a different one.
 - The registry wait is ten minutes instead of two; the first live release needed three.
