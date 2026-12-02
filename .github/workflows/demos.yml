@@ -303,7 +303,7 @@ jobs:
           (
             sleep "$DEADLINE_S"
             echo "::error::bun run test:visual did not end in $DEADLINE_S s. The last pw:api line above is the call it hangs in. Still running:"
-            ps -axo pid,ppid,pgid,etime,%cpu,rss,command | awk 'NR == 1 || (tolower($0) ~ /bun|node|chrom/ && !/awk/)' || true
+            ps -axo pid,ppid,pgid,etime,%cpu,rss,command | awk 'NR == 1 || (tolower($0) ~ /bun( |$)|node|chrom/ && !/awk/)' || true
             kill -TERM -- "-$pid" 2>/dev/null || true
             sleep 10
             kill -KILL -- "-$pid" 2>/dev/null || true
