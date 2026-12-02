@@ -21,10 +21,15 @@ immutable `v1.x.y` tag.
 
 ### Fixed
 
-- `demos.yml`: a hang fails in minutes and shows where. Every job and step has a timeout; the
-  visual step logs each Playwright call (`DEBUG=pw:api,pw:browser`) and, at a 330 s deadline,
-  lists the processes still running before it stops them. Before, `visual (ticktoe)` hung to the
-  job's end and was cancelled with no log.
+- `demos.yml`: the full tier's visual tests run in **one** macOS job, `visual`, every demo in
+  turn, instead of one job per demo. The "hang" of `visual (ticktoe)` on 2026-12-02 was GitHub
+  not acquiring a macOS arm64 runner ("not acquired by Runner of type hosted even after multiple
+  attempts", capacity constraints): the job was cancelled after 15 minutes with no step and no
+  log. One job asks for one runner instead of one per demo. The check is now `visual`, not
+  `visual (<demo>)`; `full` still aggregates it.
+- `demos.yml`: a hang fails in minutes and shows where. Every job has a timeout, each phase of a
+  visual demo a deadline; past it the processes still running are listed and stopped. The visual
+  tests log each Playwright call (`DEBUG=pw:api,pw:browser`).
 - `demos.yml`: `discover` waits up to 10 minutes for the `game` and `editor` previews on
   pkg.pr.new, so a `/demos full` comment made before the preview is published no longer fails
   the install with a 404. The install of the engine under test, and of Playwright's Chromium,
