@@ -18,12 +18,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { variant: plain, n: 1 }
-          - { variant: plain, n: 2 }
-          - { variant: short, n: 4 }
           - { variant: short, n: 6 }
-          - { variant: short, n: 8 }
-          - { variant: lock, n: 1 }
+          - { variant: short, n: 7 }
+          - { variant: short, n: 7.5 }
+          - { variant: short, n: 8.5 }
+          - { variant: plain, n: 1 }
     steps:
       - uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3 # v6.0.0
         with:
