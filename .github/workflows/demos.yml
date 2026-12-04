@@ -352,14 +352,58 @@ jobs:
         with:
           bun-version: ${{ inputs.bun_version }}
       - run: bun install --frozen-lockfile
-      - name: Install Playwright's Chromium and its packages
-        # An apt mirror can miss packages for a moment ("Unable to locate package"): three tries.
-        timeout-minutes: 12
+      - name: Install Chromium's system packages
+        # Apart from the browser, and run as root, for three reasons seen on ubuntu-26.04 runners
+        # (moku-labs/game runs 47231342660 and 47246341904, moku-labs/editor run 47210856031):
+        # - Run as a user, Playwright starts apt-get through sudo, which puts it in a session of
+        #   its own, so a `timeout` around Playwright never reached apt-get: it kept the dpkg lock
+        #   and the next tries failed at once ("Could not get lock /var/lib/dpkg/lock-frontend").
+        #   Run as root, Playwright starts apt-get itself, and `timeout` (under sudo) stops the
+        #   whole process group. apt runs dpkg in a session of its own too, so a dpkg that was
+        #   unpacking runs on: the next try waits up to 2 minutes for it to end, and
+        #   `dpkg --configure -a` finishes what it left. apt also waits up to 2 minutes for a lock.
+        # - azure.archive.ubuntu.com served the fonts at ~55 kB/s, so 35 MB did not fit in 200 s.
+        #   A second or third try leaves that mirror out of /etc/apt/apt-mirrors.txt, and apt
+        #   takes archive.ubuntu.com, which was fast in the same runs.
+        # - APT::Get::Upgrade "false" (--no-upgrade) leaves the libraries the image already has
+        #   (10 of the 19 packages, Mesa among them) as they are: only the missing ones, the
+        #   fonts, are downloaded.
+        # An apt mirror can also miss packages for a moment ("Unable to locate package").
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          printf '%s\n' 'DPkg::Lock::Timeout "120";' 'APT::Get::Upgrade "false";' \
+            | sudo tee /etc/apt/apt.conf.d/90moku-demos >/dev/null
+          node="$(command -v node)"
+          mirrors=/etc/apt/apt-mirrors.txt
+          if [ -f "$mirrors" ]; then cat "$mirrors"; fi
+          try=1
+          for secs in 120 180 180; do
+            if sudo timeout -k 10 "$secs" "$node" node_modules/playwright-core/cli.js install-deps chromium; then
+              exit 0
+            fi
+            echo "The packages' install failed (try $try of 3, $secs s at most)."
+            [ "$try" -lt 3 ] || exit 1
+            try=$((try + 1))
+            for _ in $(seq 1 60); do
+              pgrep -x 'dpkg|apt-get' >/dev/null || break
+              sleep 2
+            done
+            if pgrep -a -x 'dpkg|apt-get'; then echo "dpkg or apt-get still runs after 2 minutes."; fi
+            sudo dpkg --configure -a || echo "dpkg --configure -a failed; the next try says why."
+            if [ -f "$mirrors" ] && grep -q 'azure\.archive\.ubuntu\.com' "$mirrors"; then
+              echo "Try $try leaves out the Azure mirror."
+              sudo sed -i '/azure\.archive\.ubuntu\.com/d' "$mirrors"
+            fi
+            sleep 5
+          done
+      - name: Install Playwright's Chromium
+        timeout-minutes: 7
         run: |
           for try in 1 2 3; do
-            timeout -k 10 200 bunx playwright-core install --with-deps chromium && exit 0
-            echo "The install failed (try $try of 3)."
-            if [ "$try" -lt 3 ]; then sleep 20; fi
+            timeout -k 10 120 bunx playwright-core install chromium && exit 0
+            echo "The download failed (try $try of 3)."
+            if [ "$try" -lt 3 ]; then sleep 15; fi
           done
           exit 1
       - name: The engine and the editor under test
