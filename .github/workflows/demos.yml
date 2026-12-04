@@ -353,37 +353,32 @@ jobs:
           bun-version: ${{ inputs.bun_version }}
       - run: bun install --frozen-lockfile
       - name: Install Chromium's system packages
-        # The packages Playwright lists for Chromium, installed by apt-get here rather than by
-        # `playwright-core install --with-deps`, for three reasons seen on ubuntu-26.04 runners
+        # Apart from the browser, and run as root, for three reasons seen on ubuntu-26.04 runners
         # (moku-labs/game runs 47231342660 and 47246341904, moku-labs/editor run 47210856031):
+        # - Run as a user, Playwright starts apt-get through sudo, which puts it in a session of
+        #   its own, so a `timeout` around Playwright never reached apt-get: it kept the dpkg lock
+        #   and the next tries failed at once ("Could not get lock /var/lib/dpkg/lock-frontend").
+        #   Run as root, Playwright starts apt-get itself, and `timeout` (under sudo) stops the
+        #   whole process group. apt still waits up to 2 minutes for a lock, and dpkg finishes
+        #   what a stopped try left.
         # - azure.archive.ubuntu.com served the fonts at ~55 kB/s, so 35 MB did not fit in 200 s.
         #   A second or third try leaves that mirror out of /etc/apt/apt-mirrors.txt, and apt
         #   takes archive.ubuntu.com, which was fast in the same runs.
-        # - Playwright runs apt-get through sudo, which starts it in a session of its own, so a
-        #   `timeout` around Playwright never reached apt-get: it kept the dpkg lock and the next
-        #   tries failed at once ("Could not get lock /var/lib/dpkg/lock-frontend"). Here
-        #   `timeout` runs under sudo, as apt-get's parent, and stops its whole process group. apt
-        #   still waits up to 2 minutes for a lock, and dpkg finishes what a stopped try left.
-        # - --no-upgrade leaves the libraries the image already has (10 of the 19 packages,
-        #   Mesa among them) as they are: only the missing ones, the fonts, are downloaded.
+        # - APT::Get::Upgrade "false" (--no-upgrade) leaves the libraries the image already has
+        #   (10 of the 19 packages, Mesa among them) as they are: only the missing ones, the
+        #   fonts, are downloaded.
         # An apt mirror can also miss packages for a moment ("Unable to locate package").
         timeout-minutes: 10
         run: |
           set -euo pipefail
-          pkgs="$(bunx playwright-core install-deps --dry-run chromium \
-            | sed -n 's/.*--no-install-recommends \([^"]*\).*/\1/p')"
-          if ! grep -qE '^[a-z0-9][a-z0-9.+:-]*( [a-z0-9][a-z0-9.+:-]*)*$' <<< "$pkgs"; then
-            echo "::error::No package list from \`playwright-core install-deps --dry-run chromium\`: \"$pkgs\"."
-            exit 1
-          fi
-          echo "Packages: $pkgs"
-          echo 'DPkg::Lock::Timeout "120";' | sudo tee /etc/apt/apt.conf.d/90moku-demos >/dev/null
+          printf '%s\n' 'DPkg::Lock::Timeout "120";' 'APT::Get::Upgrade "false";' \
+            | sudo tee /etc/apt/apt.conf.d/90moku-demos >/dev/null
+          node="$(command -v node)"
           mirrors=/etc/apt/apt-mirrors.txt
-          [ -f "$mirrors" ] && cat "$mirrors"
+          if [ -f "$mirrors" ]; then cat "$mirrors"; fi
           try=1
           for secs in 120 180 180; do
-            if sudo timeout -k 10 "$secs" sh -c \
-              "apt-get update && apt-get install -y --no-install-recommends --no-upgrade $pkgs"; then
+            if sudo timeout -k 10 "$secs" "$node" node_modules/playwright-core/cli.js install-deps chromium; then
               exit 0
             fi
             echo "The packages' install failed or passed $secs s (try $try of 3)."
