@@ -20,9 +20,9 @@ jobs:
         include:
           - { variant: plain, n: 1 }
           - { variant: plain, n: 2 }
-          - { variant: plain, n: 3 }
-          - { variant: short, n: 1 }
-          - { variant: short, n: 2 }
+          - { variant: short, n: 4 }
+          - { variant: short, n: 6 }
+          - { variant: short, n: 8 }
           - { variant: lock, n: 1 }
     steps:
       - uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3 # v6.0.0
@@ -47,7 +47,7 @@ jobs:
             await Bun.write("browser.sh", run("Install Playwright'"'"'s Chromium"));
           '
           if [ "${{ matrix.variant }}" = short ]; then
-            sed -i 's/for secs in 120 180 180/for secs in 6 180 180/' packages.sh
+            sed -i 's/for secs in 120 180 180/for secs in ${{ matrix.n }} 180 180/' packages.sh
             grep -n 'for secs' packages.sh
           fi
           cat packages.sh

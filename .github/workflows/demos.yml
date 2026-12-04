@@ -359,8 +359,9 @@ jobs:
         #   its own, so a `timeout` around Playwright never reached apt-get: it kept the dpkg lock
         #   and the next tries failed at once ("Could not get lock /var/lib/dpkg/lock-frontend").
         #   Run as root, Playwright starts apt-get itself, and `timeout` (under sudo) stops the
-        #   whole process group. apt still waits up to 2 minutes for a lock, and dpkg finishes
-        #   what a stopped try left.
+        #   whole process group. apt runs dpkg in a session of its own too, so a dpkg that was
+        #   unpacking runs on: the next try waits up to 2 minutes for it to end, and
+        #   `dpkg --configure -a` finishes what it left. apt also waits up to 2 minutes for a lock.
         # - azure.archive.ubuntu.com served the fonts at ~55 kB/s, so 35 MB did not fit in 200 s.
         #   A second or third try leaves that mirror out of /etc/apt/apt-mirrors.txt, and apt
         #   takes archive.ubuntu.com, which was fast in the same runs.
@@ -381,9 +382,14 @@ jobs:
             if sudo timeout -k 10 "$secs" "$node" node_modules/playwright-core/cli.js install-deps chromium; then
               exit 0
             fi
-            echo "The packages' install failed or passed $secs s (try $try of 3)."
+            echo "The packages' install failed (try $try of 3, $secs s at most)."
             [ "$try" -lt 3 ] || exit 1
             try=$((try + 1))
+            for _ in $(seq 1 60); do
+              pgrep -x 'dpkg|apt-get' >/dev/null || break
+              sleep 2
+            done
+            if pgrep -a -x 'dpkg|apt-get'; then echo "dpkg or apt-get still runs after 2 minutes."; fi
             sudo dpkg --configure -a || echo "dpkg --configure -a failed; the next try says why."
             if [ -f "$mirrors" ] && grep -q 'azure\.archive\.ubuntu\.com' "$mirrors"; then
               echo "Try $try leaves out the Azure mirror."
