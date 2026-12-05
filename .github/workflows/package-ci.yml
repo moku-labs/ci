@@ -35,6 +35,15 @@ on:
         type: boolean
         required: false
         default: true
+      retry_failed_files:
+        description: >-
+          On a red `bun run test`, run the whole suite once more, in the same order. Green on the
+          second run means flaky: a warning and a line in the run summary, and the job passes. Red
+          again fails it; so does a run with unhandled errors, or one that failed outside a test
+          file, without a retry. Needs a vitest `test` script that takes extra arguments.
+        type: boolean
+        required: false
+        default: false
       extra:
         description: >-
           JSON array of extra package.json scripts, one job each, run after a build:
@@ -105,6 +114,46 @@ jobs:
           bun-version: ${{ inputs.bun_version }}
       - run: bun install --frozen-lockfile
       - run: bun run test # vitest run — NOT `bun test` (bun bleeds module mocks across files)
+        if: ${{ !inputs.retry_failed_files }}
+      - name: bun run test, once more on a red run
+        if: ${{ inputs.retry_failed_files }}
+        env:
+          REPORT: ${{ runner.temp }}/vitest.json
+          LOG: ${{ runner.temp }}/vitest.log
+        run: |
+          set -uo pipefail
+          if bun run test --reporter=default --reporter=json --outputFile.json="$REPORT" 2>&1 | tee "$LOG"; then
+            exit 0
+          fi
+          if [ ! -s "$REPORT" ]; then
+            echo "::error::The test run wrote no report: no retry."
+            exit 1
+          fi
+          # An unhandled error belongs to no failed file: a green retry would hide it.
+          if grep -qiE "Vitest caught [0-9]+ unhandled error|Unhandled (Error|Rejection)" "$LOG"; then
+            echo "::error::The run had unhandled errors: no retry."
+            exit 1
+          fi
+          root="$PWD/"
+          failed="$(jq -r --arg root "$root" '.testResults[] | select(.status == "failed") | .name | ltrimstr($root)' "$REPORT")"
+          if [ -z "$failed" ]; then
+            echo "::error::The test run failed outside a test file: no retry."
+            exit 1
+          fi
+          # The whole suite again, in the same order: a file that fails only after the others
+          # (shared temp, cache, global state) fails again here; alone it would pass.
+          echo "Failed files:"
+          echo "$failed"
+          echo "The whole suite once more, in the same order."
+          if ! bun run test; then
+            echo "::error::Red twice: a real failure."
+            exit 1
+          fi
+          {
+            echo "### Flaky test files (red, then green in a second full run)"
+            echo "$failed" | while read -r file; do echo "- $file"; done
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "$failed" | while read -r file; do echo "::warning file=$file::Flaky: red in the first full run, green in the second."; done
 
   build:
     runs-on: ${{ inputs.runs_on }}
