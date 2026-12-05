@@ -35,6 +35,14 @@ on:
         type: boolean
         required: false
         default: true
+      retry_failed_files:
+        description: >-
+          On a red `bun run test`, run the failed test files once more, alone. Green on the second
+          run means flaky: a warning and a line in the run summary, and the job passes. Red again
+          fails it. Needs a vitest `test` script that takes extra arguments.
+        type: boolean
+        required: false
+        default: false
       extra:
         description: >-
           JSON array of extra package.json scripts, one job each, run after a build:
@@ -105,6 +113,38 @@ jobs:
           bun-version: ${{ inputs.bun_version }}
       - run: bun install --frozen-lockfile
       - run: bun run test # vitest run — NOT `bun test` (bun bleeds module mocks across files)
+        if: ${{ !inputs.retry_failed_files }}
+      - name: bun run test, the failed files once more
+        if: ${{ inputs.retry_failed_files }}
+        env:
+          REPORT: ${{ runner.temp }}/vitest.json
+        run: |
+          set -uo pipefail
+          if bun run test --reporter=default --reporter=json --outputFile.json="$REPORT"; then
+            exit 0
+          fi
+          if [ ! -s "$REPORT" ]; then
+            echo "::error::The test run wrote no report: nothing to retry."
+            exit 1
+          fi
+          root="$PWD/"
+          failed="$(jq -r --arg root "$root" '.testResults[] | select(.status == "failed") | .name | ltrimstr($root)' "$REPORT")"
+          if [ -z "$failed" ]; then
+            echo "::error::The test run failed outside a test file: nothing to retry."
+            exit 1
+          fi
+          echo "Failed files, run once more:"
+          echo "$failed"
+          # shellcheck disable=SC2086 # one argument per file
+          if ! bun run test $failed; then
+            echo "::error::Red twice: a real failure."
+            exit 1
+          fi
+          {
+            echo "### Flaky test files (red, then green alone)"
+            echo "$failed" | sed 's/^/- /'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "$failed" | while read -r file; do echo "::warning file=$file::Flaky: red in the full run, green alone."; done
 
   build:
     runs-on: ${{ inputs.runs_on }}
