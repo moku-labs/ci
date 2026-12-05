@@ -142,7 +142,7 @@ jobs:
           fi
           {
             echo "### Flaky test files (red, then green alone)"
-            echo "$failed" | sed 's/^/- /'
+            echo "$failed" | while read -r file; do echo "- $file"; done
           } >> "$GITHUB_STEP_SUMMARY"
           echo "$failed" | while read -r file; do echo "::warning file=$file::Flaky: red in the full run, green alone."; done
 
